@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#0E8A5F">
+<title>Timbra</title>
+<style>
+  :root {
+    --verde: #0E8A5F; --verde-scuro: #0B5D40; --verde-chiaro: #E3F4EC;
+    --ambra: #E65100; --rosso: #C62828; --testo: #1C2B24; --sec: #5F7069; --sfondo: #F3F7F5;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font-family: -apple-system, system-ui, Roboto, "Segoe UI", sans-serif; background: var(--sfondo); color: var(--testo); }
+  header { background: var(--verde); color: #fff; padding: 18px 16px 14px; text-align: center; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: 2px; }
+  header .ora { font-size: 15px; opacity: .9; margin-top: 2px; }
+  main { max-width: 440px; margin: 0 auto; padding: 16px; }
+  .scheda { background: #fff; border: 1px solid #B9DFCC; border-radius: 16px; padding: 18px; margin-bottom: 14px; }
+  h2 { margin: 0 0 12px; font-size: 21px; text-align: center; }
+  .sec { color: var(--sec); text-align: center; font-size: 15px; }
+  .nomi { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nomi button, .tasto { font: inherit; border: 1.5px solid var(--verde); background: #fff; color: var(--verde-scuro); border-radius: 14px; padding: 16px 8px; font-size: 19px; font-weight: 700; }
+  .nomi button:active, .tasto:active { background: var(--verde-chiaro); }
+  .pallini { display: flex; justify-content: center; gap: 16px; margin: 10px 0 18px; }
+  .pallini span { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--verde); }
+  .pallini span.pieno { background: var(--verde); }
+  .tastiera { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tasto { font-size: 26px; padding: 14px 0; }
+  .tasto.vuoto { visibility: hidden; }
+  .azioni { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+  .grande { font: inherit; border: 0; border-radius: 16px; padding: 20px 6px; color: #fff; font-size: 21px; font-weight: 800; letter-spacing: 1px; }
+  .grande:disabled { opacity: .35; }
+  .entrata { background: var(--verde); }
+  .uscita { background: var(--ambra); }
+  .link { display: block; margin: 14px auto 0; background: none; border: 0; color: var(--verde-scuro); font: inherit; font-size: 15px; text-decoration: underline; }
+  .esito { text-align: center; padding: 30px 10px; }
+  .esito .icona { font-size: 72px; line-height: 1; }
+  .esito .titolo { font-size: 26px; font-weight: 800; margin-top: 10px; }
+  .ok .titolo { color: var(--verde-scuro); }
+  .ko .titolo { color: var(--rosso); }
+  .attesa { text-align: center; padding: 40px 0; color: var(--sec); }
+  footer { color: var(--sec); font-size: 12px; text-align: center; padding: 6px 16px 24px; max-width: 440px; margin: 0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="locale">TIMBRA</h1>
+  <div class="ora" id="ora"></div>
+</header>
+<main id="app"><div class="attesa">Un attimo…</div></main>
+<footer>Registriamo solo nome, entrata/uscita e l'ora. Niente posizione GPS, niente foto.</footer>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getFirestore, doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+const LOCALE = 'dalosco';
+const app$ = document.getElementById('app');
+const q = new URLSearchParams(location.search);
+const codice = q.get('c') || '';
+const progetto = q.get('p') || '';
+const chiave = q.get('k') || '';
+
+function leggi(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+function scrivi(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+function due(n) { return String(n).padStart(2, '0'); }
+function oraAdesso() { const d = new Date(); return due(d.getHours()) + ':' + due(d.getMinutes()); }
+setInterval(() => { document.getElementById('ora').textContent = oraAdesso(); }, 1000);
+document.getElementById('ora').textContent = oraAdesso();
+
+// telefono riconosciuto: un numero a caso salvato solo qui
+let dispositivo = leggi('dispositivo');
+if (!dispositivo) {
+  dispositivo = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
+  scrivi('dispositivo', dispositivo);
+}
+
+async function sha256(testo) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(testo));
+  return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function mostra(html) { app$.innerHTML = html; }
+
+function esito(ok, titolo, testo) {
+  mostra(`<div class="scheda esito ${ok ? 'ok' : 'ko'}">
+    <div class="icona">${ok ? '✅' : '⚠️'}</div>
+    <div class="titolo">${esc(titolo)}</div>
+    <p class="sec">${esc(testo)}</p>
+    ${ok ? '' : '<button class="link" id="riprova">Riprova</button>'}
+  </div>`);
+  const r = document.getElementById('riprova');
+  if (r) r.onclick = () => chiediPin(statoNome);
+}
+
+if (!codice || !progetto || !chiave) {
+  mostra(`<div class="scheda esito"><div class="icona">📷</div>
+    <div class="titolo">Inquadra il QR all'ingresso</div>
+    <p class="sec">Per timbrare apri la fotocamera e inquadra il QR sul telefono all'ingresso del locale.</p></div>`);
+  throw new Error('senza codice');
+}
+
+let db, nomi = [], statoNome = '';
+
+try {
+  const app = initializeApp({ apiKey: chiave, projectId: progetto, authDomain: progetto + '.firebaseapp.com' });
+  await signInAnonymously(getAuth(app));
+  db = getFirestore(app);
+  const d = await getDoc(doc(db, 'locali', LOCALE, 'presenzeNomi', 'elenco'));
+  nomi = (d.exists() && Array.isArray(d.data().nomi)) ? d.data().nomi : [];
+  if (d.exists() && d.data().locale) document.getElementById('locale').textContent = String(d.data().locale).toUpperCase();
+} catch (e) {
+  const m = String(e && (e.code || e.message) || e);
+  esito(false, 'Non riesco a collegarmi',
+    m.includes('api-key') || m.includes('API key') ? 'Chiave non valida: avvisa il titolare.' : 'Controlla di essere connesso a internet e inquadra di nuovo il QR.');
+  throw e;
+}
+
+function scegliNome() {
+  const ricordato = leggi('nome');
+  if (ricordato && nomi.includes(ricordato)) { chiediPin(ricordato); return; }
+  if (!nomi.length) { esito(false, 'Nessun nome', 'Il titolare non ha ancora inserito le persone.'); return; }
+  mostra(`<div class="scheda"><h2>Chi sei?</h2>
+    <div class="nomi">${nomi.map((n, i) => `<button data-i="${i}">${esc(n)}</button>`).join('')}</div></div>`);
+  app$.querySelectorAll('.nomi button').forEach(b => b.onclick = () => chiediPin(nomi[+b.dataset.i]));
+}
+
+function chiediPin(nome) {
+  statoNome = nome;
+  let pin = '';
+  let invio = false;
+  mostra(`<div class="scheda">
+    <h2>Ciao ${esc(nome)} 👋</h2>
+    <p class="sec">Metti il tuo PIN</p>
+    <div class="pallini">${'<span></span>'.repeat(4)}</div>
+    <div class="tastiera">
+      ${[1,2,3,4,5,6,7,8,9].map(n => `<button class="tasto" data-n="${n}">${n}</button>`).join('')}
+      <button class="tasto vuoto"></button>
+      <button class="tasto" data-n="0">0</button>
+      <button class="tasto" data-n="x">⌫</button>
+    </div>
+    <div class="azioni">
+      <button class="grande entrata" id="entrata" disabled>ENTRATA</button>
+      <button class="grande uscita" id="uscita" disabled>USCITA</button>
+    </div>
+    <button class="link" id="altro">Non sei ${esc(nome)}?</button>
+  </div>`);
+  const pallini = app$.querySelectorAll('.pallini span');
+  const bE = document.getElementById('entrata');
+  const bU = document.getElementById('uscita');
+  function aggiorna() {
+    pallini.forEach((p, i) => p.classList.toggle('pieno', i < pin.length));
+    bE.disabled = bU.disabled = pin.length !== 4;
+  }
+  app$.querySelectorAll('.tasto[data-n]').forEach(b => b.onclick = () => {
+    const n = b.dataset.n;
+    if (n === 'x') pin = pin.slice(0, -1);
+    else if (pin.length < 4) pin += n;
+    aggiorna();
+  });
+  document.getElementById('altro').onclick = () => { scrivi('nome', ''); scegliNome(); };
+  async function timbra(tipo) {
+    if (invio || pin.length !== 4) return;
+    invio = true;
+    bE.disabled = bU.disabled = true;
+    try {
+      const pinHash = await sha256(nome.trim().toLowerCase() + '|' + pin);
+      await setDoc(doc(db, 'locali', LOCALE, 'timbrature', codice), {
+        nome, tipo, pinHash, codice, dispositivo,
+        quando: serverTimestamp(), ms: Date.now(), via: 'qr'
+      });
+      scrivi('nome', nome);
+      // il telefono all'ingresso mostra "✓ Nome ha timbrato" e cambia subito il QR
+      try { await updateDoc(doc(db, 'locali', LOCALE, 'presenzeCodice', 'attuale'), { usato: codice, nome, tipo }); } catch (_) {}
+      esito(true, (tipo === 'entrata' ? 'Entrata' : 'Uscita') + ' alle ' + oraAdesso(),
+        tipo === 'entrata' ? `Buon lavoro, ${nome}!` : `Grazie ${nome}, a presto!`);
+    } catch (e) {
+      const m = String(e && (e.code || e.message) || e);
+      if (m.includes('permission')) {
+        esito(false, 'Non è andata', 'PIN sbagliato oppure il QR è scaduto (dura un minuto). Inquadra di nuovo il QR e riprova.');
+      } else {
+        esito(false, 'Non è andata', 'Controlla la connessione e inquadra di nuovo il QR.');
+      }
+    }
+  }
+  bE.onclick = () => timbra('entrata');
+  bU.onclick = () => timbra('uscita');
+}
+
+scegliNome();
+</script>
+</body>
+</html>
