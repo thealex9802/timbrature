@@ -33,6 +33,7 @@
   .grande:disabled { opacity: .35; }
   .entrata { background: var(--verde); }
   .uscita { background: var(--ambra); }
+  .nota { text-align: center; font-size: 14px; color: var(--sec); margin: 12px 4px 0; min-height: 20px; }
   .link { display: block; margin: 14px auto 0; background: none; border: 0; color: var(--verde-scuro); font: inherit; font-size: 15px; text-decoration: underline; }
   .esito { text-align: center; padding: 30px 10px; }
   .esito .icona { font-size: 72px; line-height: 1; }
@@ -147,14 +148,47 @@ function chiediPin(nome) {
       <button class="grande entrata" id="entrata" disabled>ENTRATA</button>
       <button class="grande uscita" id="uscita" disabled>USCITA</button>
     </div>
+    <div class="nota" id="nota"></div>
     <button class="link" id="altro">Non sei ${esc(nome)}?</button>
   </div>`);
   const pallini = app$.querySelectorAll('.pallini span');
   const bE = document.getElementById('entrata');
   const bU = document.getElementById('uscita');
+  const nota = document.getElementById('nota');
+  let giro = 0;
+  function hhmm(ms) { const d = new Date(ms); return due(d.getHours()) + ':' + due(d.getMinutes()); }
+  // Dopo l'ENTRATA si può fare solo l'USCITA e viceversa (ultimo gesto salvato per questo nome+PIN)
+  async function aggiornaStato() {
+    const mio = ++giro;
+    let st = null;
+    try {
+      const h = await sha256(nome.trim().toLowerCase() + '|' + pin);
+      const d = await getDoc(doc(db, 'locali', LOCALE, 'presenzeStato', h));
+      st = d.exists() ? d.data() : null;
+    } catch (_) { st = null; }
+    if (mio !== giro || pin.length !== 4) return;
+    nota.textContent = '';
+    bE.disabled = bU.disabled = false;
+    if (!st || (st.tipo !== 'entrata' && st.tipo !== 'uscita')) return;
+    const ms = Number(st.ms) || 0;
+    if (st.tipo === 'entrata') {
+      if (ms && Date.now() - ms > 16 * 3600 * 1000) {
+        bU.disabled = true;
+        nota.textContent = "Non risulta l'uscita dell'ultima volta: fai ENTRATA, l'uscita la sistema il titolare.";
+      } else {
+        bE.disabled = true;
+        nota.textContent = "Hai fatto l'ENTRATA alle " + (ms ? hhmm(ms) : '') + ". Ora puoi fare solo l'USCITA.";
+      }
+    } else {
+      bU.disabled = true;
+      nota.textContent = "Hai fatto l'USCITA alle " + (ms ? hhmm(ms) : '') + ". Ora puoi fare solo l'ENTRATA.";
+    }
+  }
   function aggiorna() {
     pallini.forEach((p, i) => p.classList.toggle('pieno', i < pin.length));
-    bE.disabled = bU.disabled = pin.length !== 4;
+    bE.disabled = bU.disabled = true;
+    nota.textContent = '';
+    if (pin.length === 4) aggiornaStato(); else giro++;
   }
   app$.querySelectorAll('.tasto[data-n]').forEach(b => b.onclick = () => {
     const n = b.dataset.n;
@@ -174,6 +208,8 @@ function chiediPin(nome) {
         quando: serverTimestamp(), ms: Date.now(), via: 'qr'
       });
       scrivi('nome', nome);
+      // ricordo l'ultimo gesto: la volta dopo si potrà fare solo quello giusto
+      try { await setDoc(doc(db, 'locali', LOCALE, 'presenzeStato', pinHash), { nome, tipo, ms: Date.now(), codice }); } catch (_) {}
       // il telefono all'ingresso mostra "✓ Nome ha timbrato" e cambia subito il QR
       try { await updateDoc(doc(db, 'locali', LOCALE, 'presenzeCodice', 'attuale'), { usato: codice, nome, tipo }); } catch (_) {}
       esito(true, (tipo === 'entrata' ? 'Entrata' : 'Uscita') + ' alle ' + oraAdesso(),
@@ -181,7 +217,7 @@ function chiediPin(nome) {
     } catch (e) {
       const m = String(e && (e.code || e.message) || e);
       if (m.includes('permission')) {
-        esito(false, 'Non è andata', 'PIN sbagliato oppure il QR è scaduto (dura un minuto). Inquadra di nuovo il QR e riprova.');
+        esito(false, 'Non è andata', 'PIN sbagliato, oppure il QR è scaduto (dura un minuto), oppure hai già fatto questa timbratura (dopo ENTRATA serve USCITA, e viceversa). Inquadra di nuovo il QR.');
       } else {
         esito(false, 'Non è andata', 'Controlla la connessione e inquadra di nuovo il QR.');
       }
