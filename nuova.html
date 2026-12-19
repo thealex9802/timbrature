@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#0E8A5F">
+<title>Timbra</title>
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin>
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js">
+<style>
+  :root {
+    --verde: #0E8A5F; --verde-scuro: #0B5D40; --verde-chiaro: #E3F4EC;
+    --ambra: #E65100; --rosso: #C62828; --testo: #1C2B24; --sec: #5F7069; --sfondo: #F3F7F5;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font-family: -apple-system, system-ui, Roboto, "Segoe UI", sans-serif; background: var(--sfondo); color: var(--testo); }
+  header { background: var(--verde); color: #fff; padding: 18px 16px 14px; text-align: center; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: 2px; }
+  header .ora { font-size: 15px; opacity: .9; margin-top: 2px; }
+  main { max-width: 440px; margin: 0 auto; padding: 16px; }
+  .scheda { background: #fff; border: 1px solid #B9DFCC; border-radius: 16px; padding: 18px; margin-bottom: 14px; }
+  h2 { margin: 0 0 12px; font-size: 21px; text-align: center; }
+  .sec { color: var(--sec); text-align: center; font-size: 15px; }
+  .nomi { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nomi button, .tasto { font: inherit; border: 1.5px solid var(--verde); background: #fff; color: var(--verde-scuro); border-radius: 14px; padding: 16px 8px; font-size: 19px; font-weight: 700; }
+  .nomi button:active, .tasto:active { background: var(--verde-chiaro); }
+  .pallini { display: flex; justify-content: center; gap: 16px; margin: 10px 0 18px; }
+  .pallini span { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--verde); }
+  .pallini span.pieno { background: var(--verde); }
+  .tastiera { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tasto { font-size: 26px; padding: 14px 0; }
+  .tasto.vuoto { visibility: hidden; }
+  .azioni { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+  .grande { font: inherit; border: 0; border-radius: 16px; padding: 20px 6px; color: #fff; font-size: 21px; font-weight: 800; letter-spacing: 1px; }
+  .grande:disabled { opacity: .35; }
+  .entrata { background: var(--verde); }
+  .uscita { background: var(--ambra); }
+  .nota { text-align: center; font-size: 14px; color: var(--sec); margin: 12px 4px 0; min-height: 20px; }
+  .link { display: block; margin: 14px auto 0; background: none; border: 0; color: var(--verde-scuro); font: inherit; font-size: 15px; text-decoration: underline; }
+  .esito { text-align: center; padding: 30px 10px; }
+  .esito .icona { font-size: 72px; line-height: 1; }
+  .unico { width: 100%; margin-top: 6px; padding: 30px 6px; font-size: 26px; }
+  .ciao { font-size: 24px; font-weight: 800; text-align: center; margin: 0 0 4px; }
+  .esito .grande { width: 100%; margin-top: 14px; }
+  .esito .titolo { font-size: 26px; font-weight: 800; margin-top: 10px; }
+  .ok .titolo { color: var(--verde-scuro); }
+  .ko .titolo { color: var(--rosso); }
+  .attesa { text-align: center; padding: 40px 0; color: var(--sec); }
+  footer { color: var(--sec); font-size: 12px; text-align: center; padding: 6px 16px 24px; max-width: 440px; margin: 0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="locale">TIMBRA</h1>
+  <div class="ora" id="ora"></div>
+</header>
+<main id="app"><div class="attesa">Un attimo…</div></main>
+<footer>Registriamo solo nome, entrata/uscita e l'ora. Niente posizione GPS, niente foto.</footer>
+
+<script type="module">
+// Timbratura: inquadri il QR, tocchi UN pulsante, fatto.
+// Il telefono si ricorda nome e PIN (solo come codice cifrato): il PIN si mette solo la prima volta.
+// L'app sa se sei dentro o fuori e mostra solo il pulsante giusto (ENTRATA o USCITA).
+const LOCALE = 'dalosco';
+const app$ = document.getElementById('app');
+const q = new URLSearchParams(location.search);
+const codice = q.get('c') || '';
+const progetto = q.get('p') || '';
+const chiave = q.get('k') || '';
+
+function leggi(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+function scrivi(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+function due(n) { return String(n).padStart(2, '0'); }
+function oraAdesso() { const d = new Date(); return due(d.getHours()) + ':' + due(d.getMinutes()); }
+function hhmm(ms) { const d = new Date(ms); return due(d.getHours()) + ':' + due(d.getMinutes()); }
+setInterval(() => { document.getElementById('ora').textContent = oraAdesso(); }, 1000);
+document.getElementById('ora').textContent = oraAdesso();
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function mostra(html) { app$.innerHTML = html; }
+
+// telefono riconosciuto: un numero a caso salvato solo qui
+let dispositivo = leggi('dispositivo');
+if (!dispositivo) {
+  dispositivo = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
+  scrivi('dispositivo', dispositivo);
+}
+
+async function sha256(testo) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(testo));
+  return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+if (!codice || !progetto || !chiave) {
+  mostra(`<div class="scheda esito"><div class="icona">📷</div>
+    <div class="titolo">Inquadra il QR all'ingresso</div>
+    <p class="sec">Per timbrare apri la fotocamera e inquadra il QR sul telefono all'ingresso del locale.</p></div>`);
+  throw new Error('senza codice');
+}
+
+// Mentre si collega: se il telefono ti conosce già, ti saluto subito (così non sembra fermo)
+const nomeRicordato = leggi('nome');
+const pinRicordato = leggi('pinHash');
+if (nomeRicordato) mostra(`<div class="scheda"><p class="ciao">Ciao ${esc(nomeRicordato)} 👋</p><div class="attesa">Un attimo…</div></div>`);
+
+function errore(titolo, testo, azioni) {
+  mostra(`<div class="scheda esito ko"><div class="icona">⚠️</div>
+    <div class="titolo">${esc(titolo)}</div><p class="sec">${esc(testo)}</p>
+    ${(azioni || []).map((a, i) => `<button class="grande entrata" data-a="${i}">${esc(a[0])}</button>`).join('')}</div>`);
+  app$.querySelectorAll('[data-a]').forEach(b => b.onclick = () => azioni[+b.dataset.a][1]());
+}
+
+let db, nomi = [];
+let fs;
+try {
+  const [{ initializeApp }, { getAuth, signInAnonymously }, firestore] = await Promise.all([
+    import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js'),
+    import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js'),
+    import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js'),
+  ]);
+  fs = firestore;
+  const app = initializeApp({ apiKey: chiave, projectId: progetto, authDomain: progetto + '.firebaseapp.com' });
+  await signInAnonymously(getAuth(app));
+  db = fs.getFirestore(app);
+  const d = await fs.getDoc(fs.doc(db, 'locali', LOCALE, 'presenzeNomi', 'elenco'));
+  nomi = (d.exists() && Array.isArray(d.data().nomi)) ? d.data().nomi : [];
+  if (d.exists() && d.data().locale) document.getElementById('locale').textContent = String(d.data().locale).toUpperCase();
+} catch (e) {
+  const m = String(e && (e.code || e.message) || e);
+  errore('Non riesco a collegarmi',
+    m.includes('api-key') || m.includes('API key') ? 'Chiave non valida: avvisa il titolare.' : 'Controlla di avere internet, poi inquadra di nuovo il QR.');
+  throw e;
+}
+
+// Ultima timbratura di questa persona (null = mai, o non si sa)
+async function statoDi(pinHash) {
+  try {
+    const d = await fs.getDoc(fs.doc(db, 'locali', LOCALE, 'presenzeStato', pinHash));
+    return d.exists() ? d.data() : null;
+  } catch (_) { return null; }
+}
+
+// Quale timbratura tocca adesso: dopo l'entrata l'uscita e viceversa.
+// Entrata di più di 16 ore fa senza uscita: si fa l'ENTRATA lo stesso (l'uscita mancante la sistema il titolare).
+function tocca(st) {
+  if (!st || (st.tipo !== 'entrata' && st.tipo !== 'uscita')) return { tipo: 'entrata', nota: '' };
+  const ms = Number(st.ms) || 0;
+  if (st.tipo === 'entrata') {
+    if (ms && Date.now() - ms > 16 * 3600 * 1000) return { tipo: 'entrata', nota: "L'ultima volta non risulta l'uscita: la sistema il titolare." };
+    return { tipo: 'uscita', nota: ms ? `Sei entrato alle ${hhmm(ms)}.` : '' };
+  }
+  return { tipo: 'entrata', nota: ms ? `L'ultima uscita alle ${hhmm(ms)}.` : '' };
+}
+
+function scegliNome() {
+  if (!nomi.length) { errore('Nessun nome', 'Il titolare non ha ancora inserito le persone.'); return; }
+  mostra(`<div class="scheda"><h2>Chi sei?</h2>
+    <div class="nomi">${nomi.map((n, i) => `<button data-i="${i}">${esc(n)}</button>`).join('')}</div></div>`);
+  app$.querySelectorAll('.nomi button').forEach(b => b.onclick = () => chiediPin(nomi[+b.dataset.i]));
+}
+
+function dimentica() { scrivi('nome', ''); scrivi('pinHash', ''); scegliNome(); }
+
+// PIN: solo la prima volta su questo telefono (o se il titolare l'ha cambiato)
+function chiediPin(nome, avviso) {
+  let pin = '';
+  mostra(`<div class="scheda">
+    <p class="ciao">Ciao ${esc(nome)} 👋</p>
+    <p class="sec">${esc(avviso || 'Metti il tuo PIN (solo la prima volta)')}</p>
+    <div class="pallini">${'<span></span>'.repeat(4)}</div>
+    <div class="tastiera">
+      ${[1,2,3,4,5,6,7,8,9].map(n => `<button class="tasto" data-n="${n}">${n}</button>`).join('')}
+      <button class="tasto vuoto"></button>
+      <button class="tasto" data-n="0">0</button>
+      <button class="tasto" data-n="x">⌫</button>
+    </div>
+    <button class="link" id="altro">Non sei ${esc(nome)}?</button>
+  </div>`);
+  const pallini = app$.querySelectorAll('.pallini span');
+  app$.querySelectorAll('.tasto[data-n]').forEach(b => b.onclick = async () => {
+    const n = b.dataset.n;
+    if (n === 'x') pin = pin.slice(0, -1);
+    else if (pin.length < 4) pin += n;
+    pallini.forEach((p, i) => p.classList.toggle('pieno', i < pin.length));
+    if (pin.length === 4) {
+      const h = await sha256(nome.trim().toLowerCase() + '|' + pin);
+      pronto(nome, h, false);
+    }
+  });
+  document.getElementById('altro').onclick = dimentica;
+}
+
+// Un solo pulsante grande: quello giusto
+async function pronto(nome, pinHash, ricordato) {
+  mostra(`<div class="scheda"><p class="ciao">Ciao ${esc(nome)} 👋</p><div class="attesa">Un attimo…</div></div>`);
+  const t = tocca(await statoDi(pinHash));
+  const altro = t.tipo === 'entrata' ? 'uscita' : 'entrata';
+  mostra(`<div class="scheda">
+    <p class="ciao">Ciao ${esc(nome)} 👋</p>
+    <p class="sec">${esc(t.nota)}</p>
+    <button class="grande unico ${t.tipo}" id="vai">TIMBRA ${t.tipo.toUpperCase()}</button>
+    <button class="link" id="invece">Devo timbrare l'${altro}</button>
+    <button class="link" id="altro">Non sei ${esc(nome)}?</button>
+  </div>`);
+  document.getElementById('vai').onclick = () => timbra(nome, pinHash, t.tipo, ricordato);
+  document.getElementById('invece').onclick = () => timbra(nome, pinHash, altro, ricordato);
+  document.getElementById('altro').onclick = dimentica;
+}
+
+// Il QR è ancora quello sul telefono all'ingresso? (se non si riesce a leggere: null)
+async function qrAncoraBuono() {
+  try {
+    const d = await fs.getDoc(fs.doc(db, 'locali', LOCALE, 'presenzeCodice', 'attuale'));
+    return d.exists() ? d.data().codice === codice : null;
+  } catch (_) { return null; }
+}
+
+let invio = false;
+async function timbra(nome, pinHash, tipo, ricordato) {
+  if (invio) return;
+  invio = true;
+  app$.querySelectorAll('button').forEach(b => b.disabled = true);
+  try {
+    await fs.setDoc(fs.doc(db, 'locali', LOCALE, 'timbrature', codice), {
+      nome, tipo, pinHash, codice, dispositivo,
+      quando: fs.serverTimestamp(), ms: Date.now(), via: 'qr'
+    });
+    scrivi('nome', nome);
+    scrivi('pinHash', pinHash);
+    // ricordo l'ultimo gesto: la volta dopo il pulsante giusto è già pronto
+    try { await fs.setDoc(fs.doc(db, 'locali', LOCALE, 'presenzeStato', pinHash), { nome, tipo, ms: Date.now(), codice }); } catch (_) {}
+    // il telefono all'ingresso mostra "✓ Nome ha timbrato" e cambia subito il QR
+    try { await fs.updateDoc(fs.doc(db, 'locali', LOCALE, 'presenzeCodice', 'attuale'), { usato: codice, nome, tipo }); } catch (_) {}
+    mostra(`<div class="scheda esito ok"><div class="icona">✅</div>
+      <div class="titolo">${tipo === 'entrata' ? 'Entrata' : 'Uscita'} alle ${oraAdesso()}</div>
+      <p class="sec">${esc(tipo === 'entrata' ? `Buon lavoro, ${nome}!` : `Grazie ${nome}, a presto!`)}</p></div>`);
+  } catch (e) {
+    invio = false;
+    const m = String(e && (e.code || e.message) || e);
+    if (!m.includes('permission')) {
+      errore('Non è andata', 'Manca la connessione. Controlla internet e riprova.', [['Riprova', () => timbra(nome, pinHash, tipo, ricordato)]]);
+      return;
+    }
+    const buono = await qrAncoraBuono();
+    if (buono === false) {
+      errore('Il QR è cambiato', 'Inquadra di nuovo il QR all\'ingresso: il tuo nome è già pronto.');
+    } else if (ricordato) {
+      // PIN salvato ma non accettato: forse il titolare l'ha cambiato. Lo richiedo.
+      scrivi('pinHash', '');
+      chiediPin(nome, 'Il PIN salvato non va più bene: rimettilo');
+    } else if (buono === true) {
+      errore('PIN sbagliato', 'Il PIN non è giusto. Riprova.', [['Rimetti il PIN', () => chiediPin(nome)]]);
+    } else {
+      errore('Non è andata', 'O il QR è cambiato, o il PIN non è giusto. Inquadra di nuovo il QR.', [['Rimetti il PIN', () => chiediPin(nome)]]);
+    }
+  }
+}
+
+if (nomeRicordato && nomi.includes(nomeRicordato)) {
+  if (pinRicordato) pronto(nomeRicordato, pinRicordato, true); else chiediPin(nomeRicordato);
+} else {
+  scegliNome();
+}
+</script>
+</body>
+</html>
