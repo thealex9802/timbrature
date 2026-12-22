@@ -41,6 +41,14 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script>
+    // aperta dall'icona sulla schermata Home: l'app non mostra più il quadratino «aggiungi alla Home»
+    try {
+      if ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true) {
+        localStorage.setItem('flutter.in_home', 'true');
+      }
+    } catch (e) {}
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
