@@ -49,6 +49,19 @@
       }
     } catch (e) {}
   </script>
+  <script>
+    // tasto «Ricarica la pagina»: riprende dal sito i file dell'app (non quelli in memoria) e riapre
+    window.ricaricaApp = async function () {
+      try {
+        const file = ['./', 'index.html', 'flutter_bootstrap.js', 'main.dart.js'];
+        await Promise.race([
+          Promise.all(file.map(async function (f) { await (await fetch(f, { cache: 'reload' })).blob(); })),
+          new Promise(function (ok) { setTimeout(ok, 15000); })
+        ]);
+      } catch (e) {}
+      window.location.reload();
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
