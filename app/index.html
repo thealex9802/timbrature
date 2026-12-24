@@ -50,6 +50,13 @@
     } catch (e) {}
   </script>
   <script>
+    // WhatsApp, siti e telefonate dalla versione web: una scheda nuova, o questa se il telefono blocca le schede nuove
+    window.apriPagina = function (u) {
+      if (/^(tel|mailto):/.test(u)) { location.href = u; return; }
+      var w = null;
+      try { w = window.open(u, '_blank'); } catch (e) {}
+      if (!w) location.href = u;
+    };
     // tasto «Ricarica la pagina»: riprende dal sito i file dell'app (non quelli in memoria) e riapre
     window.ricaricaApp = async function () {
       try {
