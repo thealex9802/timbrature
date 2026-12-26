@@ -58,6 +58,12 @@
       try { w = window.open(u, '_blank'); } catch (e) {}
       if (!w) location.href = u;
     };
+    // l'app è stata aperta dall'icona sulla schermata Home (è già «sul telefono»)?
+    window.appInSchermataHome = function () {
+      try {
+        return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+      } catch (e) { return false; }
+    };
     // tasto «Ricarica la pagina»: riprende dal sito i file dell'app (non quelli in memoria) e riapre
     window.ricaricaApp = async function () {
       try {
