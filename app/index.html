@@ -75,6 +75,135 @@
       window.location.reload();
     };
   </script>
+  <script>
+    // Il microfono tenuto dalla pagina (iPhone e computer): si apre una volta sola e registra finché non hai finito di parlare.
+    // micApri torna '' se è aperto, sennò perché no: 'permesso', 'occupato', 'manca'. La registrazione sta in memoria e sparisce.
+    (function () {
+      var ctx = null, flusso = null, sorgente = null, nodo = null, avviso = null;
+      var pezzi = [], tanti = 0, corrente = null, nel = 0, quadrati = 0;
+      var somma = 0, quanti = 0, passo = 0, rapporto = 3; // dai 44.100 o 48.000 campioni al secondo a 16.000
+      var K = Math.exp(-2 * Math.PI * 200 / 16000), G = (1 + K) / 2; // il volume senza i toni bassi: cappa, frighi, forno
+      var x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+
+      function arriva(x) {
+        if (!avviso) return;
+        for (var i = 0; i < x.length; i++) {
+          somma += x[i]; quanti++; passo++;
+          if (passo < rapporto) continue;
+          var v = somma / quanti; somma = 0; quanti = 0;
+          while (passo >= rapporto) {
+            passo -= rapporto;
+            if (!corrente) corrente = new Int16Array(1024);
+            corrente[nel] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+            var a = G * (v - x1) + K * y1; x1 = v; y1 = a;
+            var b = G * (a - x2) + K * y2; x2 = a; y2 = b;
+            quadrati += b * b;
+            if (++nel < 1024) continue;
+            if (pezzi.length < 703) { pezzi.push(corrente); } // 45 secondi al massimo
+            tanti += 1024;
+            var db = quadrati > 0 ? Math.max(-100, 10 * Math.log10(quadrati / 1024)) : -100;
+            corrente = null; nel = 0; quadrati = 0;
+            avviso(db, Math.round(tanti / 16));
+          }
+        }
+      }
+
+      window.micChiudi = function () {
+        avviso = null;
+        try { if (nodo) { if (nodo.port) nodo.port.onmessage = null; nodo.onaudioprocess = null; nodo.disconnect(); } } catch (e) {}
+        try { if (sorgente) sorgente.disconnect(); } catch (e) {}
+        try { if (flusso) flusso.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch (e) {}
+        ctx = flusso = sorgente = nodo = corrente = null;
+        pezzi = []; tanti = 0; nel = 0; quadrati = 0; somma = 0; quanti = 0; passo = 0; x1 = y1 = x2 = y2 = 0;
+      };
+
+      window.micFinora = function () {
+        var t = new Int16Array(pezzi.length * 1024);
+        for (var i = 0; i < pezzi.length; i++) t.set(pezzi[i], i * 1024);
+        return new Uint8Array(t.buffer);
+      };
+
+      window.micApri = async function (suLivello) {
+        window.micChiudi();
+        var md = navigator.mediaDevices;
+        if (!md || !md.getUserMedia) return 'manca';
+        try {
+          flusso = await md.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        } catch (e) {
+          var n = (e && e.name) || '';
+          if (n === 'NotAllowedError' || n === 'SecurityError') {
+            // computer senza microfono: alcuni browser rispondono «vietato» invece di «non c'è»
+            try {
+              var d = await md.enumerateDevices();
+              if (!d.some(function (x) { return x.kind === 'audioinput'; })) return 'manca';
+            } catch (e2) {}
+            return 'permesso';
+          }
+          return (n === 'NotReadableError' || n === 'AbortError') ? 'occupato' : 'manca';
+        }
+        try {
+          var C = window.AudioContext || window.webkitAudioContext;
+          ctx = new C();
+          if (ctx.state === 'suspended') await Promise.race([ctx.resume(), new Promise(function (ok) { setTimeout(ok, 1500); })]);
+          rapporto = ctx.sampleRate / 16000;
+          sorgente = ctx.createMediaStreamSource(flusso);
+          if (ctx.audioWorklet && window.AudioWorkletNode) {
+            try {
+              var codice = "class M extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}" +
+                "process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];" +
+                "if(this.n===2048){this.port.postMessage(this.b);this.b=new Float32Array(2048);this.n=0}}return true}}" +
+                "registerProcessor('microfono-atlas',M)";
+              await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([codice], { type: 'application/javascript' })));
+              nodo = new AudioWorkletNode(ctx, 'microfono-atlas', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+              nodo.port.onmessage = function (m) { arriva(m.data); };
+            } catch (e) { nodo = null; }
+          }
+          if (!nodo) {
+            nodo = ctx.createScriptProcessor(4096, 1, 1);
+            nodo.onaudioprocess = function (m) { arriva(m.inputBuffer.getChannelData(0)); };
+          }
+          avviso = suLivello;
+          sorgente.connect(nodo);
+          nodo.connect(ctx.destination); // non esce nessun suono: serve solo a farlo andare
+          return '';
+        } catch (e) {
+          window.micChiudi();
+          return 'manca';
+        }
+      };
+    })();
+  </script>
+  <script>
+    // la voce dell'IA (campioni a 16 bit) la suona la pagina. Risponde quando ha finito, o quando la fermano
+    (function () {
+      var ctx = null, nodo = null, fine = null;
+      window.fermaPcm = function () {
+        var n = nodo, f = fine;
+        nodo = null; fine = null;
+        try { if (n) { n.onended = null; n.stop(); } } catch (e) {}
+        if (f) f(false);
+      };
+      window.suonaPcm = function (u8, hz) {
+        window.fermaPcm();
+        return new Promise(function (ok) {
+          try {
+            var C = window.AudioContext || window.webkitAudioContext;
+            ctx = ctx || new C();
+            if (ctx.state === 'suspended') ctx.resume();
+            var x = new Int16Array(u8.slice().buffer, 0, u8.byteLength >> 1), b = ctx.createBuffer(1, x.length, hz), c = b.getChannelData(0);
+            for (var i = 0; i < x.length; i++) c[i] = x[i] / 32768;
+            nodo = ctx.createBufferSource();
+            nodo.buffer = b;
+            nodo.connect(ctx.destination);
+            fine = ok;
+            nodo.onended = function () { if (fine === ok) { fine = null; nodo = null; ok(true); } };
+            nodo.start();
+          } catch (e) { fine = null; ok(false); }
+        });
+      };
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
