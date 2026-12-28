@@ -94,17 +94,42 @@
   </script>
   <script>
     // Il microfono tenuto dalla pagina (iPhone e computer): si apre una volta sola e registra finché non hai finito di parlare.
-    // micApri torna '' se è aperto, sennò perché no: 'permesso', 'occupato', 'manca'. La registrazione sta in memoria e sparisce.
+    // micApri torna '' se è aperto e sente, sennò perché no: 'permesso', 'occupato', 'guasto', 'muto', 'manca'. La registrazione sta in memoria e sparisce.
+    // iPhone (Alessio, 28/12/2026: «non funziona il microfono»). Nelle pagine messe sulla schermata Home Apple ha guai noti: il microfono si apre ma
+    // resta muto, oppure il suono non parte. Perciò sull'iPhone non basta che si apra: si aspetta di sentire suono vero. Se non arriva si riapre da
+    // soli in altri modi (senza il filtro dell'eco, poi registrando), e quello che va si ricorda. Cosa è successo resta in micDiario: stati, mai la voce.
     (function () {
-      var ctx = null, flusso = null, sorgente = null, nodo = null, avviso = null;
+      var C = window.AudioContext || window.webkitAudioContext;
+      var iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var ctx = null, flusso = null, sorgente = null, nodo = null, registra = null, avviso = null, guardia = null;
+      var giro = 0; // ogni apertura ha il suo numero: chi arriva tardi da quella prima non conta più
       var tanti = 0, corrente = null, nel = 0, quadrati = 0;
+      var arrivati = 0, vero = false, zeri = 0, filtrato = true; // campioni arrivati, se ce n'è stato almeno uno vero, e quanti zeri di fila
       var somma = 0, quanti = 0, passo = 0, rapporto = 3; // dai 44.100 o 48.000 campioni al secondo a 16.000
       var K = Math.exp(-2 * Math.PI * 200 / 16000), G = (1 + K) / 2; // il volume senza i toni bassi: cappa, frighi, forno
       var x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+      var diario = [], dalle = 0;
+
+      window.eIPhone = function () { return iphone; };
+      window.sistemaWeb = function () {
+        var u = navigator.userAgent, m = function (r) { var x = u.match(r); return x ? x[0] : ''; };
+        return [m(/iPhone|iPad|Android|Windows|Macintosh/), m(/ OS [0-9_]+/).trim(), m(/Version\/[0-9.]+/), m(/(CriOS|FxiOS|EdgiOS|Chrome|Instagram|FBAN|WhatsApp)[^ ;]*/)].filter(Boolean).join(' ');
+      };
+      window.micDiario = function () { return diario.join(' | '); };
+      function nota(x) {
+        diario.push(((performance.now() - dalle) / 1000).toFixed(1) + ' ' + x);
+        if (diario.length > 40) diario.splice(1, 1);
+      }
+      function pausa(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
+      function entro(p, ms) { return Promise.race([p, pausa(ms).then(function () { throw new Error('troppo lento'); })]); }
 
       function arriva(x) {
         if (!avviso) return;
+        arrivati += x.length;
+        var niente = registra ? 2e-4 : 0; // il silenzio registrato e riletto non torna zero preciso
         for (var i = 0; i < x.length; i++) {
+          if (x[i] > niente || x[i] < -niente) { vero = true; zeri = 0; } else zeri++;
+          if (iphone && !vero) continue; // è aperto ma ancora muto: il tempo comincia quando sente
           somma += x[i]; quanti++; passo++;
           if (passo < rapporto) continue;
           var v = somma / quanti; somma = 0; quanti = 0;
@@ -125,24 +150,34 @@
         }
       }
 
-      window.micChiudi = function () {
-        avviso = null;
+      function stacca() {
+        try { if (registra) { registra.ondataavailable = null; if (registra.state !== 'inactive') registra.stop(); } } catch (e) {}
         try { if (nodo) { if (nodo.port) nodo.port.onmessage = null; nodo.onaudioprocess = null; nodo.disconnect(); } } catch (e) {}
         try { if (sorgente) sorgente.disconnect(); } catch (e) {}
-        try { if (flusso) flusso.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        try { if (flusso) flusso.getTracks().forEach(function (t) { t.onmute = t.onunmute = t.onended = null; t.stop(); }); } catch (e) {}
         try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch (e) {}
-        ctx = flusso = sorgente = nodo = corrente = null;
-        tanti = 0; nel = 0; quadrati = 0; somma = 0; quanti = 0; passo = 0; x1 = y1 = x2 = y2 = 0;
+        ctx = flusso = sorgente = nodo = registra = null;
+      }
+
+      window.micChiudi = function () {
+        giro++;
+        avviso = null;
+        clearInterval(guardia); guardia = null;
+        stacca();
+        corrente = null; tanti = 0; nel = 0; quadrati = 0; somma = 0; quanti = 0; passo = 0; x1 = y1 = x2 = y2 = 0;
+        arrivati = 0; vero = false; zeri = 0;
       };
 
-      window.micApri = async function (suLivello) {
-        window.micChiudi();
-        var md = navigator.mediaDevices;
-        if (!md || !md.getUserMedia) return 'manca';
+      // chiede il microfono. '' = preso
+      async function prende(mio, filtro) {
+        var md = navigator.mediaDevices, f;
+        if (!md || !md.getUserMedia) { nota('questa pagina non può usare il microfono'); return 'manca'; }
         try {
-          flusso = await md.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+          f = await md.getUserMedia({ audio: { channelCount: 1, echoCancellation: filtro, noiseSuppression: filtro, autoGainControl: true } });
         } catch (e) {
-          var n = (e && e.name) || '';
+          var n = (e && e.name) || '', m = (e && e.message) || '';
+          nota('no: ' + n + ' ' + m.slice(0, 90));
+          if (/AVAudioSession/i.test(m)) return 'guasto'; // iPhone: la parte audio del telefono si è bloccata, torna solo riaccendendolo
           if (n === 'NotAllowedError' || n === 'SecurityError') {
             // computer senza microfono: alcuni browser rispondono «vietato» invece di «non c'è»
             try {
@@ -153,36 +188,142 @@
           }
           return (n === 'NotReadableError' || n === 'AbortError') ? 'occupato' : 'manca';
         }
-        try {
-          var C = window.AudioContext || window.webkitAudioContext;
-          ctx = new C();
-          if (ctx.state === 'suspended') await Promise.race([ctx.resume(), new Promise(function (ok) { setTimeout(ok, 1500); })]);
-          rapporto = ctx.sampleRate / 16000;
-          sorgente = ctx.createMediaStreamSource(flusso);
-          if (ctx.audioWorklet && window.AudioWorkletNode) {
-            try {
-              var codice = "class M extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}" +
-                "process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];" +
-                "if(this.n===2048){this.port.postMessage(this.b);this.b=new Float32Array(2048);this.n=0}}return true}}" +
-                "registerProcessor('microfono-atlas',M)";
-              await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([codice], { type: 'application/javascript' })));
-              nodo = new AudioWorkletNode(ctx, 'microfono-atlas', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-              nodo.port.onmessage = function (m) { arriva(m.data); };
-            } catch (e) { nodo = null; }
-          }
-          if (!nodo) {
-            nodo = ctx.createScriptProcessor(4096, 1, 1);
-            nodo.onaudioprocess = function (m) { arriva(m.inputBuffer.getChannelData(0)); };
-          }
-          avviso = suLivello;
-          sorgente.connect(nodo);
-          nodo.connect(ctx.destination); // non esce nessun suono: serve solo a farlo andare
-          return '';
-        } catch (e) {
-          window.micChiudi();
-          return 'manca';
+        if (mio !== giro) { f.getTracks().forEach(function (t) { t.stop(); }); return 'chiuso'; }
+        flusso = f;
+        filtrato = filtro;
+        var t = f.getAudioTracks()[0];
+        nota('preso' + (filtro ? '' : ' senza filtro') + (t && t.muted ? ', muto' : ''));
+        if (t) {
+          t.onmute = function () { nota('diventa muto'); };
+          t.onunmute = function () { nota('torna a sentire'); };
+          t.onended = function () { nota('chiuso dal telefono'); };
         }
+        return '';
+      }
+
+      // la strada normale: il suono arriva a pezzetti mentre parli
+      async function collega(mio) {
+        var c = new C();
+        ctx = c;
+        var com = c.state;
+        if (c.state !== 'running') {
+          try { await entro(c.resume(), 1500); } catch (e) {}
+        }
+        if (mio !== giro) return;
+        nota('suono ' + com + (com === c.state ? '' : ' → ' + c.state) + ' ' + c.sampleRate);
+        rapporto = c.sampleRate / 16000; passo = 0; somma = 0; quanti = 0;
+        sorgente = c.createMediaStreamSource(flusso);
+        var n = null;
+        if (c.audioWorklet && window.AudioWorkletNode) {
+          try {
+            var codice = "class M extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}" +
+              "process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];" +
+              "if(this.n===2048){this.port.postMessage(this.b);this.b=new Float32Array(2048);this.n=0}}return true}}" +
+              "registerProcessor('microfono-atlas',M)";
+            await entro(c.audioWorklet.addModule(URL.createObjectURL(new Blob([codice], { type: 'application/javascript' }))), 2500);
+            n = new AudioWorkletNode(c, 'microfono-atlas', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+            n.port.onmessage = function (m) { arriva(m.data); };
+          } catch (e) { n = null; nota('senza la parte veloce: ' + ((e && e.message) || e)); }
+        }
+        if (mio !== giro) return;
+        if (!n) {
+          n = c.createScriptProcessor(4096, 1, 1);
+          n.onaudioprocess = function (m) { arriva(m.inputBuffer.getChannelData(0)); };
+        }
+        nodo = n;
+        sorgente.connect(n);
+        n.connect(c.destination); // non esce nessun suono: serve solo a farlo andare
+      }
+
+      // l'altra strada (iPhone): si registra, e ogni mezzo secondo si legge quello che è arrivato. Non passa dal suono della pagina, che a volte non parte
+      function registraPezzi(mio) {
+        if (!window.MediaRecorder) throw new Error('non sa registrare');
+        var O = window.OfflineAudioContext || window.webkitOfflineAudioContext, al = 16000, o;
+        try { o = new O(1, 16000, 16000); } catch (e) { al = 44100; o = new O(1, 44100, 44100); }
+        var pezzi = [], letti = 0, leggo = false, r = new MediaRecorder(flusso);
+        registra = r;
+        rapporto = al / 16000; passo = 0; somma = 0; quanti = 0;
+        r.ondataavailable = async function (e) {
+          if (mio !== giro || !e.data || !e.data.size) return;
+          pezzi.push(e.data);
+          if (leggo) return;
+          leggo = true;
+          try {
+            var b = await new Response(new Blob(pezzi, { type: r.mimeType })).arrayBuffer();
+            var a = await new Promise(function (ok, no) { var p = o.decodeAudioData(b, ok, no); if (p && p.then) p.then(ok, no); });
+            if (mio === giro && registra === r) {
+              var x = a.getChannelData(0);
+              if (x.length > letti) { var da = letti; letti = x.length; arriva(x.subarray(da)); }
+            }
+          } catch (err) { if (pezzi.length < 4) nota('pezzo ' + pezzi.length + ' non si legge'); }
+          leggo = false;
+        };
+        r.start(500);
+        nota('registro ' + r.mimeType);
+      }
+
+      async function sente(mio, ms) {
+        for (var t = 0; t < ms && mio === giro; t += 50) {
+          if (vero) return true;
+          await pausa(50);
+        }
+        return vero;
+      }
+
+      window.micApri = async function (suLivello) {
+        window.micChiudi();
+        var mio = ++giro;
+        diario = []; dalle = performance.now();
+        // [filtro dell'eco, registrando]. Sul computer basta il primo
+        var modi = iphone ? [[true, false], [false, false], [true, true], [false, true]] : [[true, false]], prima = 0;
+        try { if (iphone) prima = Math.max(0, Math.min(3, parseInt(localStorage.getItem('mic_modo') || '0', 10) || 0)); } catch (e) {}
+        if (prima) modi.unshift(modi.splice(prima, 1)[0]);
+        for (var i = 0; i < modi.length; i++) {
+          var esito = await prende(mio, modi[i][0]);
+          if (mio !== giro) return 'manca';
+          if (esito) return esito;
+          avviso = suLivello;
+          try {
+            if (modi[i][1]) registraPezzi(mio); else await collega(mio);
+          } catch (e) {
+            nota('non parte: ' + ((e && e.message) || e));
+            if (!iphone) { window.micChiudi(); return 'manca'; }
+          }
+          if (mio !== giro) return 'manca';
+          if (!iphone) return '';
+          var spento = !modi[i][1] && !(ctx && ctx.state === 'running'); // il suono della pagina non parte: inutile aspettare, si registra
+          if (await sente(mio, modi[i][1] ? 2600 : (spento ? 200 : 1500))) {
+            nota('sente');
+            try { localStorage.setItem('mic_modo', String((modi[i][0] ? 0 : 1) + (modi[i][1] ? 2 : 0))); } catch (e) {}
+            sorveglia(mio);
+            return '';
+          }
+          if (mio !== giro) return 'manca';
+          nota('muto (' + (arrivati ? 'solo zeri' : 'niente') + ', ' + (ctx ? ctx.state : 'registra') + ')');
+          avviso = null;
+          stacca();
+          arrivati = 0; zeri = 0;
+          if (spento) modi = modi.filter(function (x, j) { return j <= i || x[1]; });
+          await pausa(250);
+        }
+        window.micChiudi();
+        return 'muto';
       };
+
+      // sull'iPhone può diventare muto anche dopo: -200 dice all'app che si è rotto
+      function sorveglia(mio) {
+        var visti = arrivati, fermo = performance.now();
+        guardia = setInterval(function () {
+          if (mio !== giro) return;
+          var ora = performance.now(), t = flusso && flusso.getAudioTracks()[0];
+          var sordo = zeri > rapporto * 16000 * 2 && (!filtrato || (t && t.muted)); // col filtro acceso il silenzio può essere zero davvero
+          if (arrivati > visti && !sordo) { visti = arrivati; fermo = ora; return; }
+          if (ora - fermo < 2500) return;
+          clearInterval(guardia); guardia = null;
+          nota('si è fermato');
+          if (avviso) avviso(-200, Math.round(tanti / 16), new Uint8Array(0));
+        }, 250);
+      }
     })();
   </script>
   <script>
