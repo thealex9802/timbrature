@@ -76,11 +76,28 @@
     };
   </script>
   <script>
+    // Il collegamento in diretta con l'IA (lib/voce_viva.dart): la voce parte mentre parli, le parole tornano subito
+    (function () {
+      var fili = {}, ultimo = 0;
+      window.filoApri = function (indirizzo, arriva, chiuso) {
+        var n = ++ultimo, w = new WebSocket(indirizzo), attesa = [];
+        w.binaryType = 'arraybuffer';
+        fili[n] = { manda: function (x) { if (w.readyState === 1) w.send(x); else if (w.readyState === 0) attesa.push(x); }, chiudi: function () { try { w.close(); } catch (e) {} } };
+        w.onopen = function () { attesa.forEach(function (x) { w.send(x); }); attesa = []; };
+        w.onmessage = function (e) { if (fili[n]) arriva(typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data)); };
+        w.onclose = function (e) { if (!fili[n]) return; delete fili[n]; chiuso(e.code + ' ' + (e.reason || '')); };
+        return n;
+      };
+      window.filoManda = function (n, x) { if (fili[n]) fili[n].manda(x); };
+      window.filoChiudi = function (n) { var f = fili[n]; delete fili[n]; if (f) f.chiudi(); };
+    })();
+  </script>
+  <script>
     // Il microfono tenuto dalla pagina (iPhone e computer): si apre una volta sola e registra finché non hai finito di parlare.
     // micApri torna '' se è aperto, sennò perché no: 'permesso', 'occupato', 'manca'. La registrazione sta in memoria e sparisce.
     (function () {
       var ctx = null, flusso = null, sorgente = null, nodo = null, avviso = null;
-      var pezzi = [], tanti = 0, corrente = null, nel = 0, quadrati = 0;
+      var tanti = 0, corrente = null, nel = 0, quadrati = 0;
       var somma = 0, quanti = 0, passo = 0, rapporto = 3; // dai 44.100 o 48.000 campioni al secondo a 16.000
       var K = Math.exp(-2 * Math.PI * 200 / 16000), G = (1 + K) / 2; // il volume senza i toni bassi: cappa, frighi, forno
       var x1 = 0, y1 = 0, x2 = 0, y2 = 0;
@@ -99,11 +116,11 @@
             var b = G * (a - x2) + K * y2; x2 = a; y2 = b;
             quadrati += b * b;
             if (++nel < 1024) continue;
-            if (pezzi.length < 703) { pezzi.push(corrente); } // 45 secondi al massimo
             tanti += 1024;
             var db = quadrati > 0 ? Math.max(-100, 10 * Math.log10(quadrati / 1024)) : -100;
+            var pezzo = new Uint8Array(corrente.buffer);
             corrente = null; nel = 0; quadrati = 0;
-            avviso(db, Math.round(tanti / 16));
+            avviso(db, Math.round(tanti / 16), pezzo);
           }
         }
       }
@@ -115,13 +132,7 @@
         try { if (flusso) flusso.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
         try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch (e) {}
         ctx = flusso = sorgente = nodo = corrente = null;
-        pezzi = []; tanti = 0; nel = 0; quadrati = 0; somma = 0; quanti = 0; passo = 0; x1 = y1 = x2 = y2 = 0;
-      };
-
-      window.micFinora = function () {
-        var t = new Int16Array(pezzi.length * 1024);
-        for (var i = 0; i < pezzi.length; i++) t.set(pezzi[i], i * 1024);
-        return new Uint8Array(t.buffer);
+        tanti = 0; nel = 0; quadrati = 0; somma = 0; quanti = 0; passo = 0; x1 = y1 = x2 = y2 = 0;
       };
 
       window.micApri = async function (suLivello) {
