@@ -52,7 +52,7 @@
   <script>
     // WhatsApp, siti e telefonate dalla versione web: una scheda nuova, o questa se il telefono blocca le schede nuove
     window.apriPagina = function (u) {
-      if (/^(tel|mailto):/.test(u)) { location.href = u; return; }
+      if (/^(tel|mailto|sms):/.test(u)) { location.href = u; return; }
       var w = null;
       try { w = window.open(u, '_blank'); } catch (e) {}
       if (!w) location.href = u;
