@@ -1,1 +1,1 @@
-[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]},{"family":"Titoli","fonts":[{"weight":700,"asset":"fonts/titoli.ttf"}]}]
+[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]},{"family":"Titoli","fonts":[{"weight":700,"asset":"fonts/titoli.ttf"},{"weight":400,"asset":"fonts/titoli_sottile.ttf"}]},{"family":"Icone","fonts":[{"asset":"fonts/icone.ttf"}]}]
